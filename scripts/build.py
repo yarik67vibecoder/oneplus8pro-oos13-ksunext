@@ -284,13 +284,43 @@ def main() -> None:
         if target_sub.exists():
             shutil.rmtree(target_sub)
     shutil.copyfile(image, ak3 / "Image")
-    ak_sh = (ak3 / "anykernel.sh").read_text(encoding="utf-8")
-    ak_sh = re.sub(r"do\.devicecheck=.*", "do.devicecheck=1", ak_sh)
-    ak_sh = re.sub(r"device\.name1=.*", "device.name1=instantnoodlep", ak_sh)
-    ak_sh = re.sub(r"device\.name2=.*", "device.name2=OnePlus8Pro", ak_sh)
-    ak_sh = re.sub(r"block=.*", "block=/dev/block/bootdevice/by-name/boot;", ak_sh)
-    ak_sh = re.sub(r"is_slot_device=.*", "is_slot_device=1;", ak_sh)
-    (ak3 / "anykernel.sh").write_text(ak_sh, encoding="utf-8")
+    anykernel_sh = """### AnyKernel3 Ramdisk Mod Script
+## osm0sis @ xda-developers
+
+### AnyKernel setup
+# global properties
+properties() { '
+kernel.string=OOS 13.1 KernelSU-Next + SUSFS v2.3.0 (OnePlus 8 Pro)
+do.devicecheck=1
+do.modules=0
+do.systemless=1
+do.cleanup=1
+do.cleanuponabort=0
+device.name1=instantnoodlep
+device.name2=OnePlus8Pro
+device.name3=IN2025
+device.name4=IN2023
+device.name5=OP8Pro
+supported.versions=
+supported.patchlevels=
+supported.vendorpatchlevels=
+'; } # end properties
+
+# boot shell variables
+BLOCK=boot;
+IS_SLOT_DEVICE=1;
+RAMDISK_COMPRESSION=auto;
+PATCH_VBMETA_FLAG=auto;
+
+# import functions/variables and setup patching - see for reference (DO NOT REMOVE)
+. tools/ak3-core.sh;
+
+# boot install (replace kernel Image only; preserve stock ramdisk & DTB)
+split_boot;
+flash_boot;
+## end boot install
+"""
+    (ak3 / "anykernel.sh").write_bytes(anykernel_sh.encode("utf-8"))
 
     zip_name = "OP8Pro-OOS13.1-KSU-Next-SUSFS-v2.3.0-AK3.zip"
     run("zip", "-r9", str(out_dir / zip_name), ".", "-x", "README.md", "*placeholder", cwd=ak3)
