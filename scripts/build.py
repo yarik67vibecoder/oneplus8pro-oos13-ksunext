@@ -16,7 +16,6 @@ import sys
 from patch_oos_kernel import (
     apply_manual_hooks,
     apply_oos_adapted_susfs,
-    replace_once,
 )
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -25,7 +24,7 @@ PINNED = {
     "kernel": ("https://github.com/OnePlusOSS/android_kernel_oneplus_sm8250.git", "1d2678a3548f4825447f17b25a5cc1754c4cd1ae"),
     "vendor": ("https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8250.git", "01fb3921e0f57c338c95f9bcbe1a9938821c7e6d"),
     "daxiaamu": ("https://github.com/daxiaamu/BakaSU-OnePlus-Legacy.git", "7711c912ea3994b6481139e73b925bb9bed34a28"),
-    "ksu_next": ("https://github.com/KernelSU-Next/KernelSU-Next.git", "0b17f242c4cf0bc5bd1a0f77fc4947a495013d2e"),
+    "ksu_next": ("https://github.com/KernelSU-Next/KernelSU-Next.git", "0b17f24246db5c80c056b92c15bcad2b77f1276e"),
     "tb128fu": ("https://github.com/6078HITHEDAY/tb128fu-kernelsu-next-reference.git", "54dbc5ac847872d16fb268cb4072bd37d9ee7d5c"),
     "anykernel3": ("https://github.com/osm0sis/AnyKernel3.git", "master"),
 }
@@ -135,30 +134,13 @@ def main() -> None:
         else:
             shutil.copyfile(item, target)
 
-    # 3. Apply daxiaamu SM8250 link compatibility patch & OPLUS_MOUNT_BLOCK guard fix
+    # 3. Apply daxiaamu SM8250 link compatibility patch (also fixes fs/namespace.c OPLUS_MOUNT_BLOCK guard)
     run("git", "apply", "--check", daxiaamu / "patches/compat-sm8250.patch", cwd=source)
     run("git", "apply", daxiaamu / "patches/compat-sm8250.patch", cwd=source)
-    replace_once(
-        source / "fs/namespace.c",
-        "#ifdef CONFIG_OPLUS_SECURE_GUARD\n"
-        "#ifdef CONFIG_OPLUS_MOUNT_BLOCK\n"
-        "#ifdef CONFIG_OPLUS_KEVENT_UPLOAD\n"
-        "#include <linux/oplus_kevent.h>\n"
-        "#endif /* CONFIG_OPLUS_KEVENT_UPLOAD */\n"
-        "#endif /* CONFIG_OPLUS_MOUNT_BLOCK */\n"
-        "#endif /* CONFIG_OPLUS_SECURE_GUARD*/",
-        "#ifdef CONFIG_OPLUS_SECURE_GUARD\n"
-        "#ifdef CONFIG_OPLUS_KEVENT_UPLOAD\n"
-        "#include <linux/oplus_kevent.h>\n"
-        "#endif /* CONFIG_OPLUS_KEVENT_UPLOAD */\n"
-        "#endif /* CONFIG_OPLUS_SECURE_GUARD*/",
-        "fs/namespace.c OPLUS_MOUNT_BLOCK guard",
-    )
 
     # 4. Checkout KernelSU-Next legacy + apply tb128fu UAPI5/manual-retry/SUSFS-v2.3.0 patches
     ksu_dir = source / "KernelSU-Next"
-    checkout("https://github.com/KernelSU-Next/KernelSU-Next.git", "legacy", ksu_dir)
-    run("git", "checkout", "--detach", "0b17f242", cwd=ksu_dir)
+    checkout(*PINNED["ksu_next"], ksu_dir)
     ksu_patch = tb128fu / "patches/ksu-next/combined.diff"
     run("git", "apply", "--check", ksu_patch, cwd=ksu_dir)
     run("git", "apply", ksu_patch, cwd=ksu_dir)
