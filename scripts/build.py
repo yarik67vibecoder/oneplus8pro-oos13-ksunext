@@ -259,6 +259,7 @@ def main() -> None:
         if req not in final_cfg:
             raise RuntimeError(f"Required config missing after olddefconfig: {req}")
 
+    run(*make_opts, "headers_install", env=env)
     run(*make_opts, f"-j{os.cpu_count() or 2}", "Image", env=env)
 
     image = output / "arch/arm64/boot/Image"

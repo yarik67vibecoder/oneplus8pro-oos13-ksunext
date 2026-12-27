@@ -389,8 +389,6 @@ def apply_manual_hooks(source: pathlib.Path) -> None:
         "\t\treturn -EINVAL;\n"
         "\tif (mnt->mnt.mnt_flags & MNT_LOCKED)\n"
         "\t\treturn -EINVAL;\n"
-        "\tif (flags & MNT_STRICTATIME)\n"
-        "\t\treturn -EINVAL;\n"
         "\treturn 0;\n"
         "}\n\n"
         "int path_umount(struct path *path, int flags)\n"
@@ -414,6 +412,19 @@ def apply_manual_hooks(source: pathlib.Path) -> None:
         "extern int path_umount(struct path *path, int flags);\n"
         "extern void mark_mounts_for_expiry(struct list_head *mounts);",
         "include/linux/mount.h path_umount decl",
+    )
+
+    # 9. KernelSU-Next/kernel/compat/kernel_compat.h (__strscpy_pad fallback)
+    # OOS 4.19.157 lacks the upstream 4.19.y strscpy_pad backport; use strscpy + memset.
+    replace_once(
+        source / "KernelSU-Next/kernel/compat/kernel_compat.h",
+        "static inline ssize_t __strscpy_pad(char *dest, const char *src, size_t count)\n"
+        "{\n"
+        "#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 222)",
+        "static inline ssize_t __strscpy_pad(char *dest, const char *src, size_t count)\n"
+        "{\n"
+        "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 2, 0)",
+        "KernelSU-Next kernel_compat.h __strscpy_pad",
     )
 
 
