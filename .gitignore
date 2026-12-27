@@ -1,0 +1,8 @@
+.work/
+out/
+stock/boot.img
+stock/*.img
+*.img
+*.zip
+__pycache__/
+*.pyc
