@@ -426,9 +426,13 @@ def apply_oos_adapted_susfs(source: pathlib.Path, tb128fu: pathlib.Path) -> None
     # Files that differ between OOS 4.19.157 and 4.19.325 (handled explicitly below)
     custom_files = {
         "arch/arm64/configs/grass-perf_defconfig",
+        "fs/Makefile",
         "fs/namespace.c",
         "fs/notify/fdinfo.c",
+        "fs/proc/task_mmu.c",
         "fs/super.c",
+        "kernel/sys.c",
+        "mm/memory.c",
     }
 
     # Try clean git apply on every other SUSFS file, reporting any hunk drift clearly
@@ -953,4 +957,207 @@ def apply_oos_adapted_susfs(source: pathlib.Path, tb128fu: pathlib.Path) -> None
         "#endif\n"
     )
     ns_path.write_text(ns_path.read_text(encoding="utf-8") + ns_tail, encoding="utf-8")
-    print("[SUSFS] Applied OOS-adapted hooks to fs/super.c, fs/notify/fdinfo.c, fs/namespace.c")
+
+    # D. fs/Makefile
+    replace_once(
+        source / "fs/Makefile",
+        "\t\tstack.o fs_struct.o statfs.o fs_pin.o nsfs.o\n",
+        "\t\tstack.o fs_struct.o statfs.o fs_pin.o nsfs.o\n\n"
+        "obj-$(CONFIG_KSU_SUSFS) += susfs.o\n",
+        "fs/Makefile susfs.o",
+    )
+
+    # E. fs/proc/task_mmu.c (OOS uses down_read_killable/up_read on mmap_sem)
+    mmu_path = source / "fs/proc/task_mmu.c"
+    replace_once(
+        mmu_path,
+        "#include <linux/ctype.h>\n\n#include <asm/elf.h>",
+        "#include <linux/ctype.h>\n"
+        "#if defined(CONFIG_KSU_SUSFS_SUS_KSTAT) || defined(CONFIG_KSU_SUSFS_SUS_MAP) || defined(CONFIG_KSU_SUSFS_OPEN_REDIRECT)\n"
+        "#include <linux/susfs_def.h>\n"
+        "#endif\n\n"
+        "#include <asm/elf.h>",
+        "task_mmu.c susfs_def.h",
+    )
+    replace_once(
+        mmu_path,
+        "static void\nshow_map_vma(struct seq_file *m, struct vm_area_struct *vma)",
+        "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+        "extern void susfs_sus_kstat_spoof_show_map_vma(struct inode *inode, dev_t *out_dev, unsigned long *out_ino);\n"
+        "#endif\n"
+        "#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT\n"
+        "extern struct srcu_struct susfs_srcu_open_redirect;\n"
+        "extern int susfs_open_redirect_spoof_show_map_vma_srcu(struct inode *inode, unsigned long *out_ino, dev_t *out_dev, char **out_spoofed_name);\n"
+        "#endif\n\n"
+        "static void\nshow_map_vma(struct seq_file *m, struct vm_area_struct *vma)",
+        "task_mmu.c show_map_vma decls",
+    )
+    replace_once(
+        mmu_path,
+        "\tif (file) {\n"
+        "\t\tstruct inode *inode = file_inode(vma->vm_file);\n"
+        "\t\tdev = inode->i_sb->s_dev;\n"
+        "\t\tino = inode->i_ino;\n"
+        "\t\tpgoff = ((loff_t)vma->vm_pgoff) << PAGE_SHIFT;\n"
+        "\t}",
+        "\tif (file) {\n"
+        "\t\tstruct inode *inode = file_inode(vma->vm_file);\n"
+        "#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT\n"
+        "\t\tif (SUSFS_IS_INODE_OPEN_REDIRECT(inode)) {\n"
+        "\t\t\tchar *spoofed_redirected_name = NULL;\n"
+        "\t\t\tint srcu_idx = srcu_read_lock(&susfs_srcu_open_redirect);\n"
+        "\t\t\tint ret = susfs_open_redirect_spoof_show_map_vma_srcu(inode, &ino, &dev, &spoofed_redirected_name);\n"
+        "\t\t\tif (!ret) {\n"
+        "\t\t\t\tpgoff = ((loff_t)vma->vm_pgoff) << PAGE_SHIFT;\n"
+        "\t\t\t\tstart = vma->vm_start;\n"
+        "\t\t\t\tend = vma->vm_end;\n"
+        "\t\t\t\tshow_vma_header_prefix(m, start, end, flags, pgoff, dev, ino);\n"
+        "\t\t\t\tseq_pad(m, ' ');\n"
+        "\t\t\t\tif (spoofed_redirected_name)\n"
+        "\t\t\t\t\tseq_puts(m, spoofed_redirected_name);\n"
+        "\t\t\t\tseq_putc(m, '\\n');\n"
+        "\t\t\t\tsrcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);\n"
+        "\t\t\t\treturn;\n"
+        "\t\t\t}\n"
+        "\t\t\tsrcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);\n"
+        "\t\t}\n"
+        "#endif\n"
+        "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\n"
+        "\t\tif (SUSFS_IS_INODE_SUS_MAP(inode))\n"
+        "\t\t\treturn;\n"
+        "#endif\n"
+        "\t\tdev = inode->i_sb->s_dev;\n"
+        "\t\tino = inode->i_ino;\n"
+        "\t\tpgoff = ((loff_t)vma->vm_pgoff) << PAGE_SHIFT;\n"
+        "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n"
+        "\t\tsusfs_sus_kstat_spoof_show_map_vma(inode, &dev, &ino);\n"
+        "#endif\n"
+        "\t}",
+        "task_mmu.c show_map_vma",
+    )
+    replace_once(
+        mmu_path,
+        "static int show_smap(struct seq_file *m, void *v)\n"
+        "{\n"
+        "\tstruct vm_area_struct *vma = v;\n"
+        "\tstruct mem_size_stats mss;\n\n"
+        "\tmemset(&mss, 0, sizeof(mss));",
+        "static int show_smap(struct seq_file *m, void *v)\n"
+        "{\n"
+        "\tstruct vm_area_struct *vma = v;\n"
+        "\tstruct mem_size_stats mss;\n\n"
+        "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\n"
+        "\tif (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))\n"
+        "\t\treturn 0;\n"
+        "#endif\n\n"
+        "\tmemset(&mss, 0, sizeof(mss));",
+        "task_mmu.c show_smap",
+    )
+    replace_once(
+        mmu_path,
+        "\tfor (vma = priv->mm->mmap; vma; vma = vma->vm_next) {\n"
+        "\t\tsmap_gather_stats(vma, &mss);\n"
+        "\t\tlast_vma_end = vma->vm_end;\n"
+        "\t}",
+        "\tfor (vma = priv->mm->mmap; vma; vma = vma->vm_next) {\n"
+        "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\n"
+        "\t\tif (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))\n"
+        "\t\t\tgoto bypass_orig_flow;\n"
+        "#endif\n"
+        "\t\tsmap_gather_stats(vma, &mss);\n"
+        "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\n"
+        "bypass_orig_flow:\n"
+        "#endif\n"
+        "\t\tlast_vma_end = vma->vm_end;\n"
+        "\t}",
+        "task_mmu.c show_smaps_rollup",
+    )
+    replace_once(
+        mmu_path,
+        "\tunsigned long start_vaddr;\n"
+        "\tunsigned long end_vaddr;\n"
+        "\tint ret = 0, copied = 0;\n\n"
+        "\tif (!mm || !mmget_not_zero(mm))",
+        "\tunsigned long start_vaddr;\n"
+        "\tunsigned long end_vaddr;\n"
+        "\tint ret = 0, copied = 0;\n"
+        "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\n"
+        "\tstruct vm_area_struct *vma;\n"
+        "#endif\n\n"
+        "\tif (!mm || !mmget_not_zero(mm))",
+        "task_mmu.c pagemap_read vma",
+    )
+    replace_once(
+        mmu_path,
+        "\t\tret = down_read_killable(&mm->mmap_sem);\n"
+        "\t\tif (ret)\n"
+        "\t\t\tgoto out_free;\n"
+        "\t\tret = walk_page_range(start_vaddr, end, &pagemap_walk);\n"
+        "\t\tup_read(&mm->mmap_sem);",
+        "\t\tret = down_read_killable(&mm->mmap_sem);\n"
+        "\t\tif (ret)\n"
+        "\t\t\tgoto out_free;\n"
+        "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\n"
+        "\t\tvma = find_vma(mm, start_vaddr);\n"
+        "\t\tif (vma && vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))\n"
+        "\t\t\tgoto bypass_orig_flow;\n"
+        "#endif\n"
+        "\t\tret = walk_page_range(start_vaddr, end, &pagemap_walk);\n"
+        "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\n"
+        "bypass_orig_flow:\n"
+        "#endif\n"
+        "\t\tup_read(&mm->mmap_sem);",
+        "task_mmu.c pagemap_read walk",
+    )
+
+    # F. kernel/sys.c (SUSFS uname spoof only; no duplicate setresuid hook)
+    replace_once(
+        source / "kernel/sys.c",
+        "SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)\n"
+        "{\n"
+        "\tstruct new_utsname tmp;\n\n"
+        "\tdown_read(&uts_sem);\n"
+        "\tmemcpy(&tmp, utsname(), sizeof(tmp));",
+        "#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME\n"
+        "extern struct static_key_false susfs_is_uname_spoof_buffer_set;\n"
+        "extern void susfs_spoof_uname(struct new_utsname *tmp);\n"
+        "#endif\n\n"
+        "SYSCALL_DEFINE1(newuname, struct new_utsname __user *, name)\n"
+        "{\n"
+        "\tstruct new_utsname tmp;\n\n"
+        "\tdown_read(&uts_sem);\n"
+        "\tmemcpy(&tmp, utsname(), sizeof(tmp));\n"
+        "#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME\n"
+        "\tif (static_branch_likely(&susfs_is_uname_spoof_buffer_set))\n"
+        "\t\tsusfs_spoof_uname(&tmp);\n"
+        "#endif",
+        "kernel/sys.c newuname",
+    )
+
+    # G. mm/memory.c (OOS uses <asm/pgtable.h> instead of <linux/pgtable.h>)
+    mem_path = source / "mm/memory.c"
+    replace_once(
+        mem_path,
+        "#include <asm/tlbflush.h>\n#include <asm/pgtable.h>\n",
+        "#include <asm/tlbflush.h>\n#include <asm/pgtable.h>\n\n"
+        "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\n"
+        "#include <linux/susfs_def.h>\n"
+        "#endif\n",
+        "mm/memory.c susfs_def.h",
+    )
+    replace_once(
+        mem_path,
+        "\t\tvoid *maddr;\n"
+        "\t\tstruct page *page = NULL;\n\n"
+        "\t\tret = get_user_pages_remote(tsk, mm, addr, 1,",
+        "\t\tvoid *maddr;\n"
+        "\t\tstruct page *page = NULL;\n\n"
+        "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\n"
+        "\t\tvma = find_vma(mm, addr);\n"
+        "\t\tif (vma && vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))\n"
+        "\t\t\tbreak;\n"
+        "#endif\n\n"
+        "\t\tret = get_user_pages_remote(tsk, mm, addr, 1,",
+        "mm/memory.c __access_remote_vm",
+    )
+    print("[SUSFS] Applied OOS-adapted hooks cleanly to all custom files")
