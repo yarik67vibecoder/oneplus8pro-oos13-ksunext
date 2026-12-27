@@ -71,7 +71,7 @@ def apply_patch_text(repo: pathlib.Path, patch_text: str, name: str) -> None:
     )
 
 
-def apply_manual_hooks(source: pathlib.Path, tb128fu: pathlib.Path) -> None:
+def apply_manual_hooks(source: pathlib.Path) -> None:
     # 1. drivers/Kconfig & drivers/Makefile
     drivers_kconfig = source / "drivers/Kconfig"
     kconfig_text = drivers_kconfig.read_text(encoding="utf-8")
@@ -414,21 +414,6 @@ def apply_manual_hooks(source: pathlib.Path, tb128fu: pathlib.Path) -> None:
         "extern int path_umount(struct path *path, int flags);\n"
         "extern void mark_mounts_for_expiry(struct list_head *mounts);",
         "include/linux/mount.h path_umount decl",
-    )
-
-    # 9. OpenSSL 3.x host compatibility stub (only if scripts/openssl-stub not present)
-    stub_dir = source / "scripts/openssl-stub/openssl"
-    stub_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(tb128fu / "patches/build-compat/engine.h", stub_dir / "engine.h")
-    replace_once(
-        source / "scripts/Makefile",
-        "HOSTCFLAGS_sign-file.o = $(CRYPTO_CFLAGS)\n"
-        "HOSTLDLIBS_sign-file = $(CRYPTO_LIBS)\n"
-        "HOSTCFLAGS_extract-cert.o = $(CRYPTO_CFLAGS)",
-        "HOSTCFLAGS_sign-file.o = $(CRYPTO_CFLAGS) -I$(srctree)/scripts/openssl-stub\n"
-        "HOSTLDLIBS_sign-file = $(CRYPTO_LIBS)\n"
-        "HOSTCFLAGS_extract-cert.o = $(CRYPTO_CFLAGS) -I$(srctree)/scripts/openssl-stub",
-        "scripts/Makefile openssl-stub",
     )
 
 

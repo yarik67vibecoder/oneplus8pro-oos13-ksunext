@@ -147,7 +147,7 @@ def main() -> None:
     (source / "drivers/kernelsu").symlink_to("../KernelSU-Next/kernel", target_is_directory=True)
 
     # 5. Apply manual hooks + OOS 4.19.157 SUSFS v2.3.0
-    apply_manual_hooks(source, tb128fu)
+    apply_manual_hooks(source)
     apply_oos_adapted_susfs(source, tb128fu)
 
     # 6. Prepare stock config and stock module trust certificate
