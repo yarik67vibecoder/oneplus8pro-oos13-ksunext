@@ -151,17 +151,21 @@ def main() -> None:
         lds_path.write_text(lds_txt, encoding="utf-8")
         print("[+] Restored stock RTIC_BSS placement in arch/arm64/kernel/vmlinux.lds.S")
 
-    # 4. Checkout KernelSU-Next legacy + apply tb128fu UAPI5/manual-retry/SUSFS-v2.3.0 patches
-    ksu_dir = source / "KernelSU-Next"
-    checkout(*PINNED["ksu_next"], ksu_dir)
-    ksu_patch = tb128fu / "patches/ksu-next/combined.diff"
-    run("git", "apply", "--check", ksu_patch, cwd=ksu_dir)
-    run("git", "apply", ksu_patch, cwd=ksu_dir)
-    (source / "drivers/kernelsu").symlink_to("../KernelSU-Next/kernel", target_is_directory=True)
+    skip_ksu_susfs = os.environ.get("SKIP_KSU_SUSFS", "false").lower() == "true"
+    if not skip_ksu_susfs:
+        # 4. Checkout KernelSU-Next legacy + apply tb128fu UAPI5/manual-retry/SUSFS-v2.3.0 patches
+        ksu_dir = source / "KernelSU-Next"
+        checkout(*PINNED["ksu_next"], ksu_dir)
+        ksu_patch = tb128fu / "patches/ksu-next/combined.diff"
+        run("git", "apply", "--check", ksu_patch, cwd=ksu_dir)
+        run("git", "apply", ksu_patch, cwd=ksu_dir)
+        (source / "drivers/kernelsu").symlink_to("../KernelSU-Next/kernel", target_is_directory=True)
 
-    # 5. Apply manual hooks + OOS 4.19.157 SUSFS v2.3.0
-    apply_manual_hooks(source)
-    apply_oos_adapted_susfs(source, tb128fu)
+        # 5. Apply manual hooks + OOS 4.19.157 SUSFS v2.3.0
+        apply_manual_hooks(source)
+        apply_oos_adapted_susfs(source, tb128fu)
+    else:
+        print("[DIAG] SKIP_KSU_SUSFS=true: building clean OnePlusOSS baseline without KSU-Next or SUSFS")
 
     if os.environ.get("DIAG_KMSG", "false").lower() == "true":
         ver_c = source / "fs/proc/version.c"
@@ -244,9 +248,8 @@ def main() -> None:
     localversion = os.environ.get("KSU_LOCALVERSION", "-perf+")
     susfs_log = os.environ.get("SUSFS_ENABLE_LOG", "true").lower() == "true"
 
-    fragment = "\n".join(
+    ksu_fragment = (
         [
-            "",
             "CONFIG_KSU=y",
             "CONFIG_KSU_MANUAL_HOOK=y",
             "# CONFIG_KSU_SYSCALL_TABLE_HOOK is not set",
@@ -261,6 +264,14 @@ def main() -> None:
             "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y",
             "CONFIG_KSU_SUSFS_OPEN_REDIRECT=y",
             "CONFIG_KSU_SUSFS_SUS_MAP=y",
+        ]
+        if not skip_ksu_susfs
+        else []
+    )
+    fragment = "\n".join(
+        [
+            "",
+            *ksu_fragment,
             "CONFIG_KALLSYMS=y",
             "CONFIG_KALLSYMS_ALL=y",
             "CONFIG_MODVERSIONS=y",
@@ -356,17 +367,22 @@ def main() -> None:
 
     run(*make_opts, "olddefconfig", env=env)
     final_cfg = (output / ".config").read_text(encoding="utf-8").splitlines()
-    for req in (
-        "CONFIG_KSU=y",
-        "CONFIG_KSU_MANUAL_HOOK=y",
-        "CONFIG_KSU_SUSFS=y",
-        "CONFIG_KSU_SUSFS_SUS_PATH=y",
-        "CONFIG_KSU_SUSFS_SUS_MOUNT=y",
-        "CONFIG_KSU_SUSFS_SUS_KSTAT=y",
-        "CONFIG_KSU_SUSFS_SUS_MAP=y",
-        "CONFIG_MODVERSIONS=y",
-        "CONFIG_MODULE_SIG_FORCE=y",
-    ):
+    required_cfgs = (
+        (
+            "CONFIG_KSU=y",
+            "CONFIG_KSU_MANUAL_HOOK=y",
+            "CONFIG_KSU_SUSFS=y",
+            "CONFIG_KSU_SUSFS_SUS_PATH=y",
+            "CONFIG_KSU_SUSFS_SUS_MOUNT=y",
+            "CONFIG_KSU_SUSFS_SUS_KSTAT=y",
+            "CONFIG_KSU_SUSFS_SUS_MAP=y",
+            "CONFIG_MODVERSIONS=y",
+            "CONFIG_MODULE_SIG_FORCE=y",
+        )
+        if not skip_ksu_susfs
+        else ("CONFIG_MODVERSIONS=y", "CONFIG_MODULE_SIG_FORCE=y")
+    )
+    for req in required_cfgs:
         if req not in final_cfg:
             raise RuntimeError(f"Required config missing after olddefconfig: {req}")
 
@@ -383,6 +399,24 @@ def main() -> None:
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True)
+
+    slim_artifact = os.environ.get("SLIM_ARTIFACT", "false").lower() == "true"
+    if slim_artifact:
+        import gzip
+        (out_dir / "Image.gz").write_bytes(gzip.compress(image.read_bytes(), compresslevel=6))
+        manifest = {
+            "device": "instantnoodlep",
+            "os": "OxygenOS 13.1",
+            "kernel_release": actual_release,
+            "skip_ksu_susfs": skip_ksu_susfs,
+            "diag_kmsg": os.environ.get("DIAG_KMSG", "false").lower() == "true",
+            "custom_stock_config": (ROOT / "stock/stock.config").is_file(),
+            "custom_stock_cert": (ROOT / "stock/stock-trusted.pem").is_file(),
+            "image_sha256": sha256(image),
+        }
+        (out_dir / "build.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        print("[+] Slim build complete:", json.dumps(manifest, indent=2))
+        return
 
     shutil.copyfile(image, out_dir / "Image")
     shutil.copyfile(output / ".config", out_dir / "kernel.config")
