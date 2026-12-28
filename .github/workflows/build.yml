@@ -11,6 +11,10 @@ on:
         description: "Enable SUSFS dmesg log (can be disabled at runtime via ksu_susfs)"
         type: boolean
         default: true
+      diag_kmsg:
+        description: "RAM-only diagnostic: expose filtered dmesg via /proc/version to UID 2000 (shell)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,6 +46,7 @@ jobs:
         env:
           KSU_LOCALVERSION: ${{ inputs.localversion }}
           SUSFS_ENABLE_LOG: ${{ inputs.susfs_log }}
+          DIAG_KMSG: ${{ inputs.diag_kmsg }}
         run: python3 scripts/build.py
 
       - name: Upload build artifacts
