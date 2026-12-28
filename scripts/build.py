@@ -150,6 +150,63 @@ def main() -> None:
     apply_manual_hooks(source)
     apply_oos_adapted_susfs(source, tb128fu)
 
+    if os.environ.get("DIAG_KMSG", "false").lower() == "true":
+        ver_c = source / "fs/proc/version.c"
+        ver_txt = ver_c.read_text(encoding="utf-8")
+        needle = "#include <linux/utsname.h>\n"
+        inject_inc = (
+            "#include <linux/utsname.h>\n"
+            "#include <linux/cred.h>\n"
+            "#include <linux/kmsg_dump.h>\n"
+            "#include <linux/slab.h>\n"
+            "#include <linux/string.h>\n"
+            "#include <linux/uidgid.h>\n"
+        )
+        old_fn = (
+            "\tseq_printf(m, linux_proc_banner,\n"
+            "\t\tutsname()->sysname,\n"
+            "\t\tutsname()->release,\n"
+            "\t\tutsname()->version);\n"
+            "\treturn 0;"
+        )
+        new_fn = (
+            "\tseq_printf(m, linux_proc_banner,\n"
+            "\t\tutsname()->sysname,\n"
+            "\t\tutsname()->release,\n"
+            "\t\tutsname()->version);\n"
+            "\tif (uid_eq(current_uid(), KUIDT_INIT(2000))) {\n"
+            "\t\tstatic const char * const keys[] = {\n"
+            "\t\t\t\"pil\", \"subsys\", \"glink\", \"adsp\", \"cdsp\", \"slpi\",\n"
+            "\t\t\t\"rpmsg\", \"qrtr\", \"fastrpc\", \"firmware\", \"fallback\",\n"
+            "\t\t\t\"smp2p\", \"scm\", \"avc:\", \"ksu\", \"susfs\", \"SUSFS\",\n"
+            "\t\t\t\"Error\", \"error\", \"ERROR\", \"failed\", \"Failed\", NULL\n"
+            "\t\t};\n"
+            "\t\tstruct kmsg_dumper dumper = { .active = true };\n"
+            "\t\tchar *line = kmalloc(1024, GFP_KERNEL);\n"
+            "\t\tsize_t len, total = 0;\n"
+            "\t\tint i;\n"
+            "\t\tif (line) {\n"
+            "\t\t\tkmsg_dump_rewind(&dumper);\n"
+            "\t\t\twhile (total < 262144 && kmsg_dump_get_line(&dumper, true, line, 1024, &len)) {\n"
+            "\t\t\t\tline[len < 1024 ? len : 1023] = '\\0';\n"
+            "\t\t\t\tfor (i = 0; keys[i]; i++) {\n"
+            "\t\t\t\t\tif (strstr(line, keys[i])) {\n"
+            "\t\t\t\t\t\tseq_write(m, line, len);\n"
+            "\t\t\t\t\t\ttotal += len;\n"
+            "\t\t\t\t\t\tbreak;\n"
+            "\t\t\t\t\t}\n"
+            "\t\t\t\t}\n"
+            "\t\t\t}\n"
+            "\t\t\tkfree(line);\n"
+            "\t\t}\n"
+            "\t}\n"
+            "\treturn 0;"
+        )
+        if needle not in ver_txt or old_fn not in ver_txt:
+            raise RuntimeError("DIAG_KMSG: unexpected fs/proc/version.c layout")
+        ver_c.write_text(ver_txt.replace(needle, inject_inc, 1).replace(old_fn, new_fn, 1), encoding="utf-8")
+        print("[DIAG] Enabled shell-only kmsg dump via /proc/version (RAM diagnostic only)")
+
     # 6. Prepare stock config and stock module trust certificate
     stock_cfg = ROOT / "stock/stock.config"
     if not stock_cfg.is_file():
