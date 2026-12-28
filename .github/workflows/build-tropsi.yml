@@ -1,0 +1,59 @@
+name: Build OP8 Pro KSU-Next + SUSFS (Tropsi SM8250 base)
+
+on:
+  workflow_dispatch:
+    inputs:
+      localversion:
+        description: "Kernel LOCALVERSION (keep -perf+ to match stock 4.19.157-perf+)"
+        required: true
+        default: "-perf+"
+      susfs_log:
+        description: "Enable SUSFS dmesg log (can be disabled at runtime via ksu_susfs)"
+        type: boolean
+        default: true
+      diag_kmsg:
+        description: "RAM-only diagnostic: expose filtered dmesg via /proc/version to UID 2000 (shell)"
+        type: boolean
+        default: false
+      slim_artifact:
+        description: "Upload only Image.gz + build.json (~18MB) for faster downloads"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang-14 llvm-14 lld-14 \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            build-essential bc bison flex \
+            libssl-dev libelf-dev libtinfo5 \
+            protobuf-c-compiler libprotobuf-c-dev \
+            dwarves python3 cpio zip lz4 git curl
+
+      - name: Build OnePlus 8 Pro Kernel (Tropsi SM8250 base + KSU-Next + SUSFS v2.3.0)
+        env:
+          KSU_LOCALVERSION: ${{ inputs.localversion }}
+          SUSFS_ENABLE_LOG: ${{ inputs.susfs_log }}
+          DIAG_KMSG: ${{ inputs.diag_kmsg }}
+          SLIM_ARTIFACT: ${{ inputs.slim_artifact }}
+        run: python3 scripts/build_tropsi.py
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: op8pro-tropsi-ksunext-susfs-${{ github.run_number }}
+          path: out/
+          if-no-files-found: error
