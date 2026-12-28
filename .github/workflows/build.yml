@@ -15,6 +15,14 @@ on:
         description: "RAM-only diagnostic: expose filtered dmesg via /proc/version to UID 2000 (shell)"
         type: boolean
         default: false
+      skip_ksu_susfs:
+        description: "Diagnostic A/B baseline: build clean OnePlusOSS without KernelSU-Next or SUSFS"
+        type: boolean
+        default: false
+      slim_artifact:
+        description: "Upload only Image.gz + build.json (~14MB) for faster diagnostic downloads"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -47,6 +55,8 @@ jobs:
           KSU_LOCALVERSION: ${{ inputs.localversion }}
           SUSFS_ENABLE_LOG: ${{ inputs.susfs_log }}
           DIAG_KMSG: ${{ inputs.diag_kmsg }}
+          SKIP_KSU_SUSFS: ${{ inputs.skip_ksu_susfs }}
+          SLIM_ARTIFACT: ${{ inputs.slim_artifact }}
         run: python3 scripts/build.py
 
       - name: Upload build artifacts
