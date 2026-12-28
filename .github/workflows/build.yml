@@ -8,11 +8,11 @@ on:
         required: true
         default: "-perf+"
       susfs_log:
-        description: "Enable SUSFS dmesg log (can be disabled at runtime via ksu_susfs)"
+        description: "Enable SUSFS dmesg log (false = silent for full hiding)"
         type: boolean
-        default: true
+        default: false
       diag_kmsg:
-        description: "RAM-only diagnostic: expose filtered dmesg via /proc/version to UID 2000 (shell)"
+        description: "RAM-only diagnostic: expose filtered dmesg via /proc/version to UID 2000 (keep false in production)"
         type: boolean
         default: false
       skip_ksu_susfs:
