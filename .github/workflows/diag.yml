@@ -1,0 +1,133 @@
+name: Diag MODVERSIONS symtypes
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang-14 llvm-14 lld-14 \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            build-essential bc bison flex \
+            libssl-dev libelf-dev libtinfo5 \
+            protobuf-c-compiler libprotobuf-c-dev \
+            python3 git
+
+      - name: Add LLVM 14 to PATH
+        run: echo "/usr/lib/llvm-14/bin" >> "$GITHUB_PATH"
+
+      - name: Extract symtypes for matched vs mismatched symbols
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, shutil, subprocess, sys
+
+          root = pathlib.Path.cwd()
+          work = root / ".work_diag"
+          work.mkdir(exist_ok=True)
+          src = work / "kernel/msm-4.19"
+          mods = work / "modules"
+          dx = work / "daxiaamu"
+
+          def checkout(url, ref, dest):
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              subprocess.run(["git", "init", "--quiet", dest], check=True)
+              subprocess.run(["git", "remote", "add", "origin", url], cwd=dest, check=True)
+              subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", ref], cwd=dest, check=True)
+              subprocess.run(["git", "checkout", "--detach", "FETCH_HEAD"], cwd=dest, check=True)
+
+          checkout("https://github.com/OnePlusOSS/android_kernel_oneplus_sm8250.git", "1d2678a3548f4825447f17b25a5cc1754c4cd1ae", src)
+          checkout("https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8250.git", "01fb3921e0f57c338c95f9bcbe1a9938821c7e6d", mods)
+          checkout("https://github.com/daxiaamu/BakaSU-OnePlus-Legacy.git", "7711c912ea3994b6481139e73b925bb9bed34a28", dx)
+
+          subprocess.run(["git", "apply", dx / "patches/vendor-oneplus-8.patch"], cwd=mods, check=True)
+          sys.path.insert(0, str(dx / "scripts"))
+          import prepare_protocol
+          prepare_protocol.ROOT = dx
+          profile = json.loads((dx / "devices/oneplus-8-pro.json").read_text())
+          prepare_protocol.prepare(mods, profile)
+
+          (work / "vendor").symlink_to(mods / "vendor", target_is_directory=True)
+          overlay = mods / "kernel/msm-4.19"
+          for item in overlay.rglob("*"):
+              if item.is_dir() and not item.is_symlink():
+                  continue
+              t = src / item.relative_to(overlay)
+              t.parent.mkdir(parents=True, exist_ok=True)
+              if t.exists() or t.is_symlink():
+                  continue
+              if item.is_symlink():
+                  t.symlink_to(os.readlink(item))
+              else:
+                  shutil.copyfile(item, t)
+
+          subprocess.run(["git", "apply", dx / "patches/compat-sm8250.patch"], cwd=src, check=True)
+          (src / "certs/stock-trusted.pem").write_bytes((root / "stock/stock-trusted.pem").read_bytes())
+          (src / ".scmversion").write_text("")
+
+          out = work / "obj"
+          out.mkdir()
+          shutil.copyfile(root / "stock/stock.config", out / ".config")
+          with (out / ".config").open("a") as f:
+              f.write('\nCONFIG_SYSTEM_TRUSTED_KEYS="certs/stock-trusted.pem"\nCONFIG_LOCALVERSION="-perf+"\n# CONFIG_LOCALVERSION_AUTO is not set\n')
+
+          env = dict(os.environ, ARCH="arm64", SUBARCH="arm64")
+          for line in (src / "oplus_native_features.mk").read_text().splitlines():
+              m = re.fullmatch(r"([A-Z][A-Z0-9_]*)=(.*)", line.strip())
+              if m:
+                  env[m[1]] = m[2]
+
+          opts = [
+              "make", "-C", str(src), f"O={out}", "ARCH=arm64",
+              "CC=clang", "LD=aarch64-linux-gnu-ld", "AR=llvm-ar", "NM=llvm-nm",
+              "OBJCOPY=aarch64-linux-gnu-objcopy", "OBJDUMP=llvm-objdump", "STRIP=llvm-strip",
+              "CLANG_TRIPLE=aarch64-linux-gnu-", "CROSS_COMPILE=aarch64-linux-gnu-",
+              "CROSS_COMPILE_ARM32=arm-linux-gnueabi-",
+              "OPLUS_FEATURE_SECURE_GUARD=yes", "OPLUS_FEATURE_SECURE_ROOTGUARD=no",
+              "OPLUS_FEATURE_SECURE_MOUNTGUARD=no", "OPLUS_FEATURE_SECURE_EXECGUARD=no",
+              "OPLUS_FEATURE_SECURE_KEYINTERFACESGUARD=no",
+              "KCFLAGS=-gdwarf-4", "BRAND_SHOW_FLAG=oneplus", "LOCALVERSION="
+          ]
+          subprocess.run([*opts, "olddefconfig"], env=env, check=True)
+          subprocess.run([*opts, f"-j{os.cpu_count() or 2}", "modules_prepare"], env=env, check=True)
+          targets = [
+              "kernel/locking/mutex.o",
+              "drivers/base/core.o",
+              "drivers/usb/core/hcd.o",
+              "drivers/thermal/qcom/adc-tm-common.o",
+              "drivers/rpmsg/rpmsg_core.o",
+              "drivers/video/backlight/backlight.o",
+              "init/init_task.o",
+          ]
+          subprocess.run([*opts, f"-j{os.cpu_count() or 2}", "KBUILD_SYMTYPES=1", *targets], env=env, check=True)
+
+          diag_out = root / "diag_out"
+          diag_out.mkdir(exist_ok=True)
+          for t in targets:
+              st = out / t.replace(".o", ".symtypes")
+              if st.is_file():
+                  shutil.copyfile(st, diag_out / st.name)
+              cmd = out / (pathlib.Path(t).parent / ("." + pathlib.Path(t).name + ".cmd"))
+              if cmd.is_file():
+                  shutil.copyfile(cmd, diag_out / (pathlib.Path(t).stem + ".cmd"))
+          print("Diag symtypes extracted:", [p.name for p in diag_out.iterdir()])
+          PY
+
+      - name: Upload symtypes artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-symtypes-${{ github.run_number }}
+          path: diag_out/
+          if-no-files-found: error
