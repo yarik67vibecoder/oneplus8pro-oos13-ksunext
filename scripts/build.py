@@ -138,6 +138,19 @@ def main() -> None:
     run("git", "apply", "--check", daxiaamu / "patches/compat-sm8250.patch", cwd=source)
     run("git", "apply", daxiaamu / "patches/compat-sm8250.patch", cwd=source)
 
+    # Restore stock RTIC_BSS placement in vmlinux.lds.S (GNU ld 2.27 handles it natively, matching stock OOS 13.1)
+    lds_path = source / "arch/arm64/kernel/vmlinux.lds.S"
+    lds_txt = lds_path.read_text(encoding="utf-8")
+    if "#define BSS_FIRST_SECTIONS RTIC_BSS\n" in lds_txt and "\tHEAD_SYMBOLS\n}" in lds_txt:
+        lds_txt = lds_txt.replace("#define BSS_FIRST_SECTIONS RTIC_BSS\n", "", 1)
+        lds_txt = lds_txt.replace(
+            "\tHEAD_SYMBOLS\n}",
+            "\tHEAD_SYMBOLS\n\n\t.bss : {\t\t\t/* bss segment\t\t*/\n         RTIC_BSS\n\t}\n}",
+            1,
+        )
+        lds_path.write_text(lds_txt, encoding="utf-8")
+        print("[+] Restored stock RTIC_BSS placement in arch/arm64/kernel/vmlinux.lds.S")
+
     # 4. Checkout KernelSU-Next legacy + apply tb128fu UAPI5/manual-retry/SUSFS-v2.3.0 patches
     ksu_dir = source / "KernelSU-Next"
     checkout(*PINNED["ksu_next"], ksu_dir)
@@ -265,8 +278,49 @@ def main() -> None:
     with (output / ".config").open("a", encoding="utf-8") as f:
         f.write(fragment)
 
-    # 7. Export OPlus native features & run olddefconfig + compile
+    # 7. Configure stock-matching AOSP toolchain (clang-r383902b1 + binutils 2.27 ld.bfd)
+    import base64
+    import urllib.request
+
+    tools_lock = json.loads((daxiaamu / "tools.lock.json").read_text(encoding="utf-8"))
+    tc_root = work / "toolchains"
+    tc_root.mkdir(parents=True, exist_ok=True)
+
+    clang_lock = tools_lock["android_clang"]
+    clang_repo = tc_root / clang_lock["commit"]
+    clang_bin = clang_repo / clang_lock["directory"] / "bin"
+    if not (clang_bin / "clang").exists():
+        clang_repo.mkdir(parents=True, exist_ok=True)
+        run("git", "init", "--quiet", clang_repo)
+        run("git", "remote", "add", "origin", clang_lock["repository"], cwd=clang_repo)
+        run("git", "config", "remote.origin.promisor", "true", cwd=clang_repo)
+        run("git", "config", "remote.origin.partialclonefilter", "blob:none", cwd=clang_repo)
+        run("git", "sparse-checkout", "set", clang_lock["directory"], cwd=clang_repo)
+        run("git", "fetch", "--filter=blob:none", "--depth=1", "origin", clang_lock["commit"], cwd=clang_repo)
+        run("git", "checkout", "--detach", "FETCH_HEAD", cwd=clang_repo)
+    clang_ver = subprocess.check_output([str(clang_bin / "clang"), "--version"], text=True).splitlines()[0]
+    if clang_lock["version_string"] not in clang_ver:
+        raise RuntimeError(f"Unexpected AOSP clang version: {clang_ver}")
+    print(f"[+] Using AOSP clang: {clang_ver}")
+
+    ld_lock = tools_lock["legacy_aarch64_ld"]
+    ld_dir = tc_root / ld_lock["commit"]
+    ld_bin = ld_dir / ld_lock["filename"]
+    if not ld_bin.is_file() or sha256(ld_bin) != ld_lock["sha256"]:
+        raw_ld = base64.b64decode(urllib.request.urlopen(ld_lock["url"], timeout=120).read())
+        if hashlib.sha256(raw_ld).hexdigest() != ld_lock["sha256"]:
+            raise RuntimeError("Legacy AOSP ld.bfd checksum mismatch")
+        ld_dir.mkdir(parents=True, exist_ok=True)
+        ld_bin.write_bytes(raw_ld)
+    ld_bin.chmod(0o755)
+    ld_ver = subprocess.check_output([str(ld_bin), "--version"], text=True).splitlines()[0]
+    if ld_ver != ld_lock["version_string"]:
+        raise RuntimeError(f"Unexpected legacy ld version: {ld_ver}")
+    print(f"[+] Using AOSP linker: {ld_ver}")
+
+    # 8. Export OPlus native features & run olddefconfig + compile
     env = dict(os.environ, ARCH="arm64", SUBARCH="arm64")
+    env["PATH"] = f"{clang_bin}:{ld_dir}:{env['PATH']}"
     native_features: dict[str, str] = {}
     for line in (source / "oplus_native_features.mk").read_text(encoding="utf-8").splitlines():
         m = re.fullmatch(r"([A-Z][A-Z0-9_]*)=(.*)", line.strip())
@@ -281,7 +335,7 @@ def main() -> None:
         f"O={output}",
         "ARCH=arm64",
         "CC=clang",
-        "LD=aarch64-linux-gnu-ld",
+        f"LD={ld_lock['filename']}",
         "AR=llvm-ar",
         "NM=llvm-nm",
         "OBJCOPY=aarch64-linux-gnu-objcopy",
