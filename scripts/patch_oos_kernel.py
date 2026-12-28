@@ -414,6 +414,59 @@ def apply_manual_hooks(source: pathlib.Path) -> None:
         "include/linux/mount.h path_umount decl",
     )
 
+    replace_once(
+        source / "fs/internal.h",
+        "extern void __init mnt_init(void);",
+        "extern void __init mnt_init(void);\n"
+        "int path_umount(struct path *path, int flags);",
+        "fs/internal.h path_umount decl",
+    )
+
+    # 8b. Pre-add SELinux helpers for KernelSU-Next and disable Kbuild's mid-build
+    # runtime `sed -i` header mutations. Modifying include/linux/seccomp.h during
+    # parallel compilation shifts `struct task_struct` for later translation units
+    # and broke 3,106 MODVERSIONS CRCs vs stock boot.img (filter_count is unused
+    # on 4.19 since OOS 4.19 uses put_seccomp_filter).
+    replace_once(
+        source / "security/selinux/include/objsec.h",
+        "#endif /* _SELINUX_OBJSEC_H_ */",
+        "static inline struct inode_security_struct *selinux_inode(\n"
+        "\t\t\t\t\t\tconst struct inode *inode)\n"
+        "{\n"
+        "\treturn inode->i_security;\n"
+        "}\n\n"
+        "static inline struct task_security_struct *selinux_cred(\n"
+        "\t\t\t\t\t\tconst struct cred *cred)\n"
+        "{\n"
+        "\treturn cred->security;\n"
+        "}\n\n"
+        "#endif /* _SELINUX_OBJSEC_H_ */",
+        "security/selinux/include/objsec.h selinux helpers",
+    )
+
+    kbuild_path = source / "KernelSU-Next/kernel/Kbuild"
+    kbuild_text = kbuild_path.read_text(encoding="utf-8")
+    kbuild_new, seccomp_cnt = re.subn(
+        r'ifneq \(\$\(shell grep -q "atomic_t filter_count;"[^\n]*\)\n'
+        r".*?\nendif\n",
+        "# [disabled by patch_oos_kernel.py] filter_count breaks 4.19 MODVERSIONS\n",
+        kbuild_text,
+        count=1,
+        flags=re.DOTALL,
+    )
+    if seccomp_cnt != 1:
+        raise RuntimeError(f"{kbuild_path}: expected 1 filter_count block, got {seccomp_cnt}")
+    kbuild_new, selinux_cnt = re.subn(
+        r"# security/selinux backports\n.*?(?=# SELinux drivers check\n)",
+        "# [applied pre-build by patch_oos_kernel.py]\n",
+        kbuild_new,
+        count=1,
+        flags=re.DOTALL,
+    )
+    if selinux_cnt != 1:
+        raise RuntimeError(f"{kbuild_path}: expected 1 selinux backports block, got {selinux_cnt}")
+    kbuild_path.write_text(kbuild_new, encoding="utf-8")
+
     # 9. KernelSU-Next/kernel/compat/kernel_compat.h (__strscpy_pad fallback)
     # OOS 4.19.157 lacks the upstream 4.19.y strscpy_pad backport; use strscpy + memset.
     replace_once(
